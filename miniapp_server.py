@@ -130,7 +130,14 @@ def _spoken(reply):
     audio = asyncio.run(synthesize_speech(reply))
     if not audio:
         return None, None
-    return base64.b64encode(audio).decode("ascii"), "audio/mpeg"
+    # Gemini TTS returns WAV; the edge-tts fallback returns MP3.
+    if audio[:4] == b"RIFF":
+        mime = "audio/wav"
+    elif audio[:4] == b"OggS":
+        mime = "audio/ogg"
+    else:
+        mime = "audio/mpeg"
+    return base64.b64encode(audio).decode("ascii"), mime
 
 
 def _service_error(exc):

@@ -6,7 +6,8 @@ voice conversation instead: the student taps «🎙️ مكالمة صوتية»
 greets him with a voice note, then every voice note he sends is understood
 by Gemini (same GEMINI_API_KEY already used by the rest of the bot), answered
 with a short Egyptian-Arabic reply, and spoken back as a voice note
-(edge-tts, Egyptian voice) with the reply text underneath. The conversation
+(Gemini TTS natural female voice, edge-tts fallback) with the reply text
+underneath. The conversation
 keeps context until he ends the call or goes idle.
 
 Outside call mode nothing changes: the message handler only acts while a
@@ -54,7 +55,16 @@ GREETING = (
     "أهلاً بيك! أنا معاك في مكالمة صوتية. "
     "ابعتلي فويس بسؤالك أو اللي واقف معاك في المذاكرة، وأنا أرد عليك بفويس على طول."
 )
-TTS_VOICE = os.getenv("VOICE_CALL_TTS_VOICE", "ar-EG-SalmaNeural").strip() or "ar-EG-SalmaNeural"
+# Primary: Gemini TTS (natural, human-like). Leda is a youthful female
+# prebuilt voice; the model speaks Egyptian Arabic (ar-EG).
+GEMINI_TTS_MODEL = (os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip()
+                    or "gemini-3.8-flash-tts")
+GEMINI_TTS_VOICE = (os.getenv("VOICE_CALL_GEMINI_VOICE", "Leda").strip()
+                    or "Leda")
+# Fallback: edge-tts with a lighter female voice, so the call never breaks
+# if Gemini TTS is unavailable. VOICE_CALL_TTS_VOICE can override it.
+TTS_VOICE = (os.getenv("VOICE_CALL_TTS_VOICE", "ar-LB-LaylaNeural").strip()
+             or "ar-LB-LaylaNeural")
 
 SYSTEM_PROMPT = (
     "أنت مساعد مذاكرة صوتي لطالب في الصف الأول الثانوي في مصر. "
@@ -255,12 +265,81 @@ async def gemini_reply_text(text, history, api_key=None, model=None,
     return reply[:MAX_REPLY_CHARS]
 
 
-async def synthesize_speech(text, voice=None, communicate_factory=None):
-    """Turn reply text into MP3 bytes with edge-tts (Egyptian voice).
+def _pcm_to_wav(pcm, sample_rate=24000):
+    """Wrap raw 16-bit mono PCM in a WAV container."""
+    import wave
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm)
+    return buffer.getvalue()
 
-    Returns bytes, or None if TTS is unavailable/fails (caller then sends
-    the text only, so the call never breaks because of TTS).
-    """
+
+async def _gemini_tts(text, api_key=None, client_factory=None):
+    """Synthesize with Gemini TTS; return WAV bytes or None on any failure."""
+    api_key = (api_key if api_key is not None
+               else os.getenv("GEMINI_API_KEY", "")).strip()
+    if not api_key:
+        return None
+    payload = {
+        "contents": [{
+            "role": "user",
+            "parts": [{
+                "text": text,
+                "speechMetadata": {
+                    "style": ("natural and warm, like a real friendly phone "
+                              "call, relaxed conversational pace"),
+                },
+            }],
+        }],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {"voiceName": GEMINI_TTS_VOICE},
+                },
+                "languageCode": "ar-EG",
+            },
+        },
+    }
+    url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+           f"{GEMINI_TTS_MODEL}:generateContent")
+    if client_factory is None:
+        import httpx
+        client_factory = lambda: httpx.AsyncClient(timeout=30)  # noqa: E731
+    try:
+        async with client_factory() as client:
+            resp = await client.post(url, params={"key": api_key}, json=payload)
+        if resp.status_code != 200:
+            log.warning("Voice-call Gemini TTS HTTP %s", resp.status_code)
+            return None
+        parts = resp.json()["candidates"][0]["content"]["parts"]
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data") or {}
+            data = inline.get("data")
+            if not data:
+                continue
+            audio = base64.b64decode(data)
+            mime = str(inline.get("mimeType")
+                       or inline.get("mime_type") or "").lower()
+            if audio[:4] == b"RIFF" or "wav" in mime:
+                return audio
+            if "pcm" in mime or "l16" in mime:
+                rate = 24000
+                for piece in mime.replace(";", " ").split():
+                    if piece.startswith("rate="):
+                        rate = int(piece.split("=", 1)[1]) or rate
+                return _pcm_to_wav(audio, rate)
+            return audio
+    except Exception as exc:
+        log.warning("Voice-call Gemini TTS failed: %s", type(exc).__name__)
+    return None
+
+
+async def _edge_tts(text, voice=None, communicate_factory=None):
+    """Fallback synthesis with edge-tts; return MP3 bytes or None."""
     try:
         if communicate_factory is None:
             import edge_tts
@@ -270,11 +349,29 @@ async def synthesize_speech(text, voice=None, communicate_factory=None):
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
                 buffer.write(chunk["data"])
-        audio = buffer.getvalue()
-        return audio or None
+        return buffer.getvalue() or None
     except Exception as exc:
-        log.warning("Voice-call TTS failed: %s", type(exc).__name__)
+        log.warning("Voice-call edge TTS failed: %s", type(exc).__name__)
         return None
+
+
+async def synthesize_speech(text, voice=None, communicate_factory=None,
+                            api_key=None, client_factory=None):
+    """Turn reply text into audio bytes: Gemini TTS first, edge-tts fallback.
+
+    Gemini returns WAV (natural female voice); the edge-tts fallback returns
+    MP3. Returns None only if both fail (caller then sends the text only,
+    so the call never breaks because of TTS). ``voice`` overrides the
+    edge-tts fallback voice; an injected ``communicate_factory`` (tests)
+    forces the edge-tts path only.
+    """
+    if communicate_factory is None:
+        audio = await _gemini_tts(text, api_key=api_key,
+                                  client_factory=client_factory)
+        if audio:
+            return audio
+    return await _edge_tts(text, voice=voice,
+                           communicate_factory=communicate_factory)
 
 
 # --- Handlers ------------------------------------------------------------------
@@ -294,6 +391,18 @@ async def _send_spoken_reply(message, reply_text, keyboard=None):
             return
         except Exception as exc:
             log.warning("Voice-call send_voice failed: %s", type(exc).__name__)
+            # Gemini TTS returns WAV, which Telegram may refuse as a voice
+            # note; send it as a playable audio file instead of losing it.
+            try:
+                name = "reply.wav" if audio[:4] == b"RIFF" else "reply.mp3"
+                await message.reply_audio(
+                    audio=io.BytesIO(audio), filename=name, caption=caption,
+                    reply_markup=keyboard, disable_notification=False,
+                )
+                return
+            except Exception as exc2:
+                log.warning("Voice-call send_audio failed: %s",
+                            type(exc2).__name__)
     await message.reply_text(
         f"🎙️ {esc(reply_text)}", parse_mode="HTML",
         reply_markup=keyboard, disable_notification=False,
