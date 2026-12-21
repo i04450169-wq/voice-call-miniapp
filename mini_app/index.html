@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>🎙️ مكالمة صوتية — بوت مواد أولى ثانوي</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root{
+    --bg: var(--tg-theme-bg-color, #0f172a);
+    --card: var(--tg-theme-secondary-bg-color, #1e293b);
+    --text: var(--tg-theme-text-color, #f1f5f9);
+    --muted: var(--tg-theme-hint-color, #94a3b8);
+    --accent: var(--tg-theme-button-color, #2563eb);
+    --accent-text: var(--tg-theme-button-text-color, #ffffff);
+    --danger:#dc2626; --ok:#16a34a;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  body{margin:0; font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;
+       background:var(--bg); color:var(--text); min-height:100vh;
+       display:flex; flex-direction:column; padding:16px; gap:14px}
+  h1{font-size:22px; margin:4px 0 0; text-align:center}
+  .sub{color:var(--muted); text-align:center; font-size:14px; margin-top:-8px}
+  .label{font-size:14px; color:var(--muted); margin-bottom:6px}
+  .chips{display:flex; flex-wrap:wrap; gap:8px}
+  .chip{border:1px solid var(--muted); background:var(--card); color:var(--text);
+        border-radius:999px; padding:8px 14px; font-size:15px; cursor:pointer}
+  .chip.active{background:var(--accent); color:var(--accent-text); border-color:var(--accent)}
+  #transcript{flex:1; overflow-y:auto; background:var(--card); border-radius:16px;
+              padding:12px; display:flex; flex-direction:column; gap:8px; min-height:140px}
+  .msg{max-width:85%; padding:9px 13px; border-radius:16px; line-height:1.6; font-size:16px}
+  .msg.me{align-self:flex-start; background:var(--accent); color:var(--accent-text);
+          border-bottom-right-radius:4px}
+  .msg.bot{align-self:flex-end; background:var(--bg); border-bottom-left-radius:4px}
+  .msg.sys{align-self:center; color:var(--muted); font-size:13px; background:none}
+  #status{text-align:center; font-size:16px; min-height:24px}
+  .micwrap{display:flex; flex-direction:column; align-items:center; gap:10px; padding-bottom:8px}
+  #mic{width:96px; height:96px; border-radius:50%; border:none; cursor:pointer;
+       background:var(--accent); color:var(--accent-text); font-size:42px;
+       box-shadow:0 8px 24px rgba(0,0,0,.35); transition:transform .15s, background .15s}
+  #mic:active{transform:scale(.96)}
+  #mic.listening{background:var(--danger); animation:pulse 1.2s infinite}
+  #mic.speaking{background:var(--ok)}
+  #mic:disabled{opacity:.55}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(220,38,38,.55)}
+                   70%{box-shadow:0 0 0 26px rgba(220,38,38,0)}
+                   100%{box-shadow:0 0 0 0 rgba(220,38,38,0)}}
+  .hint{color:var(--muted); font-size:13px; text-align:center}
+  .row{display:flex; gap:8px; justify-content:center; align-items:center}
+  .smallbtn{background:var(--card); color:var(--text); border:1px solid var(--muted);
+            border-radius:999px; padding:7px 14px; font-size:14px; cursor:pointer}
+  .smallbtn.active{background:var(--accent); color:var(--accent-text); border-color:var(--accent)}
+  #err{display:none; background:#7f1d1d; color:#fecaca; border-radius:12px;
+       padding:12px; font-size:15px; line-height:1.7}
+</style>
+</head>
+<body>
+  <h1>🎙️ مكالمة صوتية لايف</h1>
+  <div class="sub">اتكلم بصوتك، والبوت يرد عليك بصوته على طول</div>
+
+  <div>
+    <div class="label">عايز نتكلم في ايه؟</div>
+    <div class="chips" id="scenarios">
+      <button class="chip active" data-v="explain">📚 شرح درس</button>
+      <button class="chip" data-v="qa">❓ أسئلة وأجوبة</button>
+      <button class="chip" data-v="revision">⏰ مراجعة قبل الامتحان</button>
+      <button class="chip" data-v="free">💬 محادثة حرة</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="label">المادة</div>
+    <div class="chips" id="subjects">
+      <button class="chip active" data-v="">أي مادة</button>
+      <button class="chip" data-v="الرياضيات">رياضيات</button>
+      <button class="chip" data-v="اللغة العربية">عربي</button>
+      <button class="chip" data-v="اللغة الإنجليزية">إنجليزي</button>
+      <button class="chip" data-v="العلوم المتكاملة">علوم متكاملة</button>
+      <button class="chip" data-v="التاريخ">تاريخ</button>
+      <button class="chip" data-v="الجغرافيا">جغرافيا</button>
+      <button class="chip" data-v="الفلسفة والمنطق">فلسفة ومنطق</button>
+    </div>
+  </div>
+
+  <div id="err"></div>
+  <div id="transcript"><div class="msg sys">اختار الموقف والمادة، ودوس الميكروفون واتكلم 🎤</div></div>
+  <div id="status">جاهز</div>
+
+  <div class="micwrap">
+    <button id="mic" aria-label="ميكروفون">🎤</button>
+    <div class="row">
+      <button class="smallbtn active" id="handsfree">🔁 أكمل لوحدي بعد الرد</button>
+      <button class="smallbtn" id="endcall">📞 إنهاء</button>
+    </div>
+    <div class="hint">دوس الميكروفون واتكلم، وسيبه يقفل لوحده لما تسكت — أو دوس تاني عشان تبعت</div>
+  </div>
+
+<script>
+"use strict";
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+const $ = id => document.getElementById(id);
+const micBtn = $("mic"), statusEl = $("status"), errEl = $("err"), box = $("transcript");
+let scenario = "explain", subject = "", history = [], exchanges = 0;
+let state = "idle"; // idle | listening | thinking | speaking
+let stream = null, recorder = null, chunks = [], audioCtx = null, silenceTimer = null;
+let handsFree = true, callEnded = false;
+const MAX_EXCHANGES = 20, MAX_RECORD_MS = 60000, SILENCE_MS = 1800;
+
+function chips(id, cb){
+  $(id).addEventListener("click", e => {
+    const b = e.target.closest(".chip"); if (!b) return;
+    [...$(id).children].forEach(c => c.classList.remove("active"));
+    b.classList.add("active"); cb(b.dataset.v);
+  });
+}
+chips("scenarios", v => scenario = v);
+chips("subjects", v => subject = v);
+$("handsfree").onclick = () => { handsFree = !handsFree;
+  $("handsfree").classList.toggle("active", handsFree); };
+$("endcall").onclick = () => { callEnded = true; stopListening(false);
+  setState("idle", "📞 المكالمة خلصت. بالتوفيق! 💪"); micBtn.disabled = true;
+  if (tg) setTimeout(() => tg.close(), 900); };
+
+function setState(s, text){
+  state = s; statusEl.textContent = text;
+  micBtn.classList.toggle("listening", s === "listening");
+  micBtn.classList.toggle("speaking", s === "speaking");
+  micBtn.textContent = s === "listening" ? "⏹️" : (s === "speaking" ? "🔊" : "🎤");
+  micBtn.disabled = (s === "thinking");
+}
+function addMsg(text, who){
+  const d = document.createElement("div"); d.className = "msg " + who;
+  d.textContent = text; box.appendChild(d); box.scrollTop = box.scrollHeight;
+}
+function showErr(text){ errEl.style.display = "block"; errEl.textContent = text; }
+function hideErr(){ errEl.style.display = "none"; }
+
+async function ensureMic(){
+  if (stream && stream.active) return true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    showErr("⚠️ الميكروفون مش متاح في المتصفح ده. جرّب تفتح المكالمة من تطبيق تيليجرام نفسه، أو استخدم وضع الفويس نوت في البوت.");
+    return false;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    hideErr(); return true;
+  } catch (e) {
+    showErr("🎤 محتاج إذن الميكروفون عشان نتكلم. دوس «سماح» لما تيليجرام يسألك، ولو رفضت قبل كده افتح إعدادات تيليجرام واسمح بالميكروفون، وبعدين دوس الميكروفون تاني.");
+    setState("idle", "الميكروفون مقفول");
+    return false;
+  }
+}
+
+function pickMime(){
+  const opts = ["audio/webm;codecs=opus","audio/webm","audio/mp4","audio/ogg;codecs=opus",""];
+  for (const o of opts) if (!o || (window.MediaRecorder && MediaRecorder.isTypeSupported(o))) return o;
+  return "";
+}
+
+async function startListening(){
+  if (callEnded || state === "listening" || state === "thinking") return;
+  if (exchanges >= MAX_EXCHANGES){
+    setState("idle", "📞 وصلنا لحد المكالمة. اقفل وافتح واحدة جديدة.");
+    micBtn.disabled = true; return;
+  }
+  if (!(await ensureMic())) return;
+  chunks = [];
+  const mime = pickMime();
+  try { recorder = new MediaRecorder(stream, mime ? {mimeType: mime} : undefined); }
+  catch (e) { recorder = new MediaRecorder(stream); }
+  recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => sendTurn(new Blob(chunks, {type: recorder.mimeType || mime || "audio/webm"}));
+  recorder.start(250);
+  setState("listening", "🎧 بسمعك… اتكلم");
+  watchSilence();
+  setTimeout(() => { if (state === "listening") stopListening(true); }, MAX_RECORD_MS);
+}
+
+function watchSilence(){
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const src = audioCtx.createMediaStreamSource(stream);
+    const an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    const buf = new Uint8Array(an.frequencyBinCount);
+    let heardVoice = false, quietSince = Date.now();
+    const tick = () => {
+      if (state !== "listening") return;
+      an.getByteTimeDomainData(buf);
+      let sum = 0; for (const v of buf) sum += Math.abs(v - 128);
+      const level = sum / buf.length;
+      if (level > 6) { heardVoice = true; quietSince = Date.now(); }
+      else if (heardVoice && Date.now() - quietSince > SILENCE_MS) { stopListening(true); return; }
+      requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (e) { /* silence detection is a bonus; tap-to-send still works */ }
+}
+
+function stopListening(send){
+  if (recorder && recorder.state !== "inactive"){
+    if (!send) recorder.onstop = null;
+    recorder.stop();
+  }
+  if (state === "listening") setState("thinking", "⏳ بفكر…");
+}
+
+async function sendTurn(blob){
+  if (callEnded) return;
+  if (!blob || blob.size < 800){ setState("idle", "مسمعتش حاجة، دوس واتكلم تاني 🎤"); return; }
+  setState("thinking", "⏳ بفكر…");
+  const form = new FormData();
+  const ext = (blob.type || "").includes("mp4") ? "m4a" : ((blob.type || "").includes("ogg") ? "ogg" : "webm");
+  form.append("audio", blob, "voice." + ext);
+  form.append("scenario", scenario);
+  form.append("subject", subject);
+  form.append("history", JSON.stringify(history.slice(-6)));
+  form.append("initData", tg ? (tg.initData || "") : "");
+  let data;
+  try {
+    const r = await fetch("/api/voice", {method: "POST", body: form});
+    data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  } catch (e) {
+    showErr("⚠️ معلش، حصلت مشكلة في الاتصال. جرّب تتكلم تاني.");
+    setState("idle", "جاهز"); return;
+  }
+  hideErr();
+  exchanges++;
+  if (data.transcript) addMsg(data.transcript, "me");
+  if (data.reply) addMsg(data.reply, "bot");
+  history.push({user: data.transcript || "", bot: data.reply || ""});
+  if (data.audio_base64){
+    setState("speaking", "🔊 البوت بيرد…");
+    const audio = new Audio("data:" + (data.audio_mime || "audio/mpeg") + ";base64," + data.audio_base64);
+    audio.onended = afterReply; audio.onerror = afterReply;
+    audio.play().catch(afterReply);
+  } else afterReply();
+}
+
+function afterReply(){
+  if (callEnded) return;
+  if (handsFree && exchanges < MAX_EXCHANGES) startListening();
+  else setState("idle", "دوس الميكروفون وكمل 🎤");
+}
+
+micBtn.onclick = () => {
+  if (state === "listening") stopListening(true);
+  else if (state === "idle" || state === "speaking") startListening();
+};
+</script>
+</body>
+</html>
