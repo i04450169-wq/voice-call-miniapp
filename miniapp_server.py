@@ -33,14 +33,15 @@ import hmac
 import json
 import logging
 import os
+import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl
 
 from flask import Flask, jsonify, request, send_file
 
 from voice_call import (
-    MAX_EXCHANGES,
     MAX_VOICE_BYTES,
     gemini_reply_text,
     gemini_understand,
@@ -48,26 +49,88 @@ from voice_call import (
 )
 
 log = logging.getLogger("miniapp-server")
+# httpx logs full request URLs at INFO; never let it write request lines
+# (they historically carried the Gemini key in the query string).
+logging.getLogger("httpx").disabled = True
+logging.getLogger("httpcore").disabled = True
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_VOICE_BYTES + 1024 * 1024
 
 INDEX = Path(__file__).parent / "mini_app" / "index.html"
 
-# Tiny in-memory rate limit: per Telegram user (or IP), per minute.
+# Tiny in-memory rate limits: per Telegram user (or IP), per minute and
+# per day. The daily counter is also the server-side exchange counter:
+# how many turns a student used today is decided here, never by the
+# history the client sends (which it could simply clear).
 _RATE = {}
 RATE_LIMIT_PER_MINUTE = 20
+DAILY_LIMIT = 60
+_DAILY = {}  # key -> [utc_date_str, exchanges_today]
+_RATE_LOCK = threading.Lock()
+_last_cleanup = 0.0
+
+# Only these audio types are forwarded to Gemini; anything else is refused.
+ALLOWED_AUDIO_MIME = {
+    "audio/webm", "audio/ogg", "audio/mp4",
+    "audio/mpeg", "audio/wav", "audio/x-m4a",
+}
+# Fixed subject list; anything else is ignored (never interpolated into
+# the prompt), so the subject field cannot be used for prompt injection.
+ALLOWED_SUBJECTS = {
+    "رياضيات", "عربي", "إنجليزي", "علوم متكاملة",
+    "تاريخ", "جغرافيا", "فلسفة ومنطق", "محادثة حرة",
+}
+# Global cap on simultaneous Gemini/TTS work; excess requests get 429
+# instead of piling up threads and burning quota in parallel.
+_GEMINI_SEMAPHORE = threading.BoundedSemaphore(4)
+
+
+def _cleanup_rate(now):
+    """Drop stale rate-limit entries so the dicts cannot grow forever."""
+    global _last_cleanup
+    if now - _last_cleanup < 300:
+        return
+    _last_cleanup = now
+    for key in [k for k, hits in _RATE.items()
+                if not hits or now - hits[-1] >= 60]:
+        del _RATE[key]
+    today = datetime.now(timezone.utc).date().isoformat()
+    for key in [k for k, v in _DAILY.items() if v[0] != today]:
+        del _DAILY[key]
 
 
 def _rate_ok(key):
     now = time.time()
-    hits = [t for t in _RATE.get(key, []) if now - t < 60]
-    if len(hits) >= RATE_LIMIT_PER_MINUTE:
+    with _RATE_LOCK:
+        _cleanup_rate(now)
+        hits = [t for t in _RATE.get(key, []) if now - t < 60]
+        if len(hits) >= RATE_LIMIT_PER_MINUTE:
+            _RATE[key] = hits
+            return False
+        hits.append(now)
         _RATE[key] = hits
-        return False
-    hits.append(now)
-    _RATE[key] = hits
-    return True
+        return True
+
+
+def _daily_exchange_ok(key):
+    """Count one exchange server-side; False once today's cap is hit."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    with _RATE_LOCK:
+        _cleanup_rate(time.time())
+        entry = _DAILY.get(key)
+        if entry is None or entry[0] != today:
+            entry = [today, 0]
+            _DAILY[key] = entry
+        if entry[1] >= DAILY_LIMIT:
+            return False
+        entry[1] += 1
+        return True
+
+
+def _clean_subject(raw):
+    subject = str(raw or "").strip()
+    return subject if subject in ALLOWED_SUBJECTS else None
 
 
 def validate_init_data(init_data, bot_token):
@@ -87,15 +150,22 @@ def validate_init_data(init_data, bot_token):
     if not hmac.compare_digest(expected, received):
         return None
     try:
-        auth_date = int(pairs.get("auth_date", "0"))
-    except ValueError:
+        auth_date = int(pairs.get("auth_date", ""))
+    except (TypeError, ValueError):
         return None
-    if auth_date and time.time() - auth_date > 24 * 3600:
+    # Fresh signatures only: no future-dated or stale (replayed) initData.
+    if not 0 <= time.time() - auth_date <= 3600:
         return None
     try:
-        return json.loads(pairs.get("user", "{}")) or {}
-    except ValueError:
-        return {}
+        user = json.loads(pairs.get("user", ""))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(user, dict):
+        return None
+    user_id = user.get("id")
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+        return None
+    return user
 
 
 def _auth_user(init_data):
@@ -153,7 +223,7 @@ def index():
 
 @app.route("/health")
 def health():
-    return jsonify({"ok": True, "gemini": bool(os.getenv("GEMINI_API_KEY", "").strip())})
+    return jsonify({"ok": True})
 
 
 @app.route("/api/voice", methods=["POST"])
@@ -169,19 +239,26 @@ def api_voice():
     audio = upload.read()
     if not audio or len(audio) > MAX_VOICE_BYTES:
         return jsonify({"error": "الصوت قصير أو طويل زيادة، جرّب تاني"}), 400
-    mime = (upload.mimetype or "audio/webm").split(";")[0]
+    mime = (upload.mimetype or "").split(";")[0].strip().lower()
+    if mime not in ALLOWED_AUDIO_MIME:
+        return jsonify({"error": "نوع الصوت ده مش مدعوم"}), 415
     history = _clean_history(request.form.get("history", "[]"))
-    if len(history) >= MAX_EXCHANGES:
-        return jsonify({"error": "وصلنا لحد المكالمة، اقفل وافتح واحدة جديدة"}), 429
+    if not _GEMINI_SEMAPHORE.acquire(blocking=False):
+        return jsonify({"error": "الخدمة مشغولة لحظة، جرّب تاني"}), 429
     try:
-        transcript, reply = asyncio.run(gemini_understand(
-            audio, mime, history,
-            scenario=request.form.get("scenario"),
-            subject=request.form.get("subject"),
-        ))
-    except RuntimeError as exc:
-        return _service_error(exc)
-    audio_b64, audio_mime = _spoken(reply)
+        if not _daily_exchange_ok(str(user.get("id") or request.remote_addr)):
+            return jsonify({"error": "وصلت لحد مكالمات النهاردة، جرّب بكرة"}), 429
+        try:
+            transcript, reply = asyncio.run(gemini_understand(
+                audio, mime, history,
+                scenario=request.form.get("scenario"),
+                subject=_clean_subject(request.form.get("subject")),
+            ))
+        except RuntimeError as exc:
+            return _service_error(exc)
+        audio_b64, audio_mime = _spoken(reply)
+    finally:
+        _GEMINI_SEMAPHORE.release()
     return jsonify({
         "transcript": transcript,
         "reply": reply,
@@ -202,15 +279,22 @@ def api_text():
     if not text:
         return jsonify({"error": "اكتب سؤالك الأول"}), 400
     history = _clean_history(payload.get("history", []))
+    if not _GEMINI_SEMAPHORE.acquire(blocking=False):
+        return jsonify({"error": "الخدمة مشغولة لحظة، جرّب تاني"}), 429
     try:
-        reply = asyncio.run(gemini_reply_text(
-            text, history,
-            scenario=payload.get("scenario"),
-            subject=payload.get("subject"),
-        ))
-    except RuntimeError as exc:
-        return _service_error(exc)
-    audio_b64, audio_mime = _spoken(reply)
+        if not _daily_exchange_ok(str(user.get("id") or request.remote_addr)):
+            return jsonify({"error": "وصلت لحد مكالمات النهاردة، جرّب بكرة"}), 429
+        try:
+            reply = asyncio.run(gemini_reply_text(
+                text, history,
+                scenario=payload.get("scenario"),
+                subject=_clean_subject(payload.get("subject")),
+            ))
+        except RuntimeError as exc:
+            return _service_error(exc)
+        audio_b64, audio_mime = _spoken(reply)
+    finally:
+        _GEMINI_SEMAPHORE.release()
     return jsonify({
         "reply": reply,
         "audio_base64": audio_b64,

@@ -193,10 +193,10 @@ async def gemini_understand(audio_bytes, mime_type, history, api_key=None,
 
     try:
         async with client_factory() as client:
-            resp = await client.post(url, params={"key": api_key}, json=payload)
+            resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
             if resp.status_code == 503:
                 await asyncio.sleep(2)
-                resp = await client.post(url, params={"key": api_key}, json=payload)
+                resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
     except Exception as exc:
         log.warning("Voice-call Gemini request failed: %s", type(exc).__name__)
         raise RuntimeError("service_down") from exc
@@ -248,7 +248,7 @@ async def gemini_reply_text(text, history, api_key=None, model=None,
         client_factory = lambda: httpx.AsyncClient(timeout=90)  # noqa: E731
     try:
         async with client_factory() as client:
-            resp = await client.post(url, params={"key": api_key}, json=payload)
+            resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
     except Exception as exc:
         log.warning("Voice-call Gemini text request failed: %s", type(exc).__name__)
         raise RuntimeError("service_down") from exc
@@ -311,7 +311,7 @@ async def _gemini_tts(text, api_key=None, client_factory=None):
         client_factory = lambda: httpx.AsyncClient(timeout=30)  # noqa: E731
     try:
         async with client_factory() as client:
-            resp = await client.post(url, params={"key": api_key}, json=payload)
+            resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
         if resp.status_code != 200:
             log.warning("Voice-call Gemini TTS HTTP %s", resp.status_code)
             return None
@@ -604,8 +604,8 @@ async def voice_call_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 reply_markup=end_keyboard(),
             )
         raise ApplicationHandlerStop
-    except Exception:
-        log.exception("Voice-call turn failed")
+    except Exception as exc:
+        log.warning("Voice-call turn failed: %s", type(exc).__name__)
         await message.reply_text(
             "⚠️ حصلت مشكلة لحظة ومقدرتش أرد. جرّب تاني، وأنا معاك في المكالمة.",
             reply_markup=end_keyboard(),
