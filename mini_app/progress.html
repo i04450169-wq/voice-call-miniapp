@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>📊 صفحتي — بوت مواد أولى ثانوي</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root{
+    --bg: var(--tg-theme-bg-color, #0f172a);
+    --card: var(--tg-theme-secondary-bg-color, #1e293b);
+    --text: var(--tg-theme-text-color, #f1f5f9);
+    --muted: var(--tg-theme-hint-color, #94a3b8);
+    --accent:#2563eb; --accent2:#38bdf8; --gold:#f59e0b;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  body{margin:0; font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;
+       background:var(--bg); color:var(--text); min-height:100vh;
+       padding:16px; display:flex; flex-direction:column; gap:14px}
+  .hero{border-radius:22px; padding:22px 18px; color:#fff; text-align:center;
+        background:linear-gradient(135deg,var(--accent),var(--accent2));
+        box-shadow:0 10px 28px rgba(0,0,0,.35)}
+  .avatar{width:76px; height:76px; margin:0 auto 10px; border-radius:50%;
+          background:rgba(255,255,255,.22); border:3px solid rgba(255,255,255,.65);
+          display:flex; align-items:center; justify-content:center;
+          font-size:36px; font-weight:800}
+  .hero h1{margin:0; font-size:25px; line-height:1.4; word-break:break-word}
+  .hero .sub{opacity:.9; font-size:14px; margin-top:4px}
+  .rank{display:inline-block; margin-top:12px; background:rgba(0,0,0,.25);
+        border-radius:999px; padding:6px 16px; font-size:15px; font-weight:700}
+  .grid{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+  .stat{background:var(--card); border-radius:18px; padding:16px 10px;
+        text-align:center}
+  .stat .icon{font-size:26px}
+  .stat .num{font-size:27px; font-weight:800; margin:4px 0 2px;
+             color:var(--accent2)}
+  .stat .lbl{color:var(--muted); font-size:13px}
+  section{background:var(--card); border-radius:18px; padding:16px}
+  section h2{margin:0 0 12px; font-size:18px}
+  .subject{margin-bottom:14px}
+  .subject:last-child{margin-bottom:2px}
+  .srow{display:flex; justify-content:space-between; font-size:15px;
+        margin-bottom:6px}
+  .srow .pct{font-weight:800; color:var(--accent2)}
+  .bar{height:12px; border-radius:999px; background:rgba(127,127,127,.25);
+       overflow:hidden}
+  .fill{height:100%; border-radius:999px; width:0;
+        background:linear-gradient(90deg,var(--accent),var(--accent2));
+        transition:width .8s ease}
+  .cert{display:flex; gap:12px; align-items:center; padding:10px 0;
+        border-bottom:1px solid rgba(127,127,127,.2)}
+  .cert:last-child{border-bottom:none}
+  .cert .medal{font-size:30px}
+  .cert .info{flex:1; min-width:0}
+  .cert .subj{font-weight:700; font-size:16px}
+  .cert .meta{color:var(--muted); font-size:13px; margin-top:2px;
+              word-break:break-all}
+  .cert .score{font-weight:800; color:var(--gold); font-size:17px}
+  .badges{display:flex; flex-wrap:wrap; gap:8px}
+  .badge{background:rgba(127,127,127,.18); border-radius:999px;
+         padding:6px 13px; font-size:14px}
+  .empty{color:var(--muted); text-align:center; line-height:1.8;
+         font-size:15px; padding:6px 0}
+  #loading,#err{text-align:center; padding:48px 16px; line-height:1.9;
+                font-size:17px}
+  #err{display:none; color:#fca5a5}
+  .foot{text-align:center; color:var(--muted); font-size:12px;
+        padding-bottom:6px}
+</style>
+</head>
+<body>
+  <div id="loading">⏳ بنجهّز صفحتك…</div>
+  <div id="err"></div>
+  <main id="page" style="display:none; flex-direction:column; gap:14px">
+    <div class="hero">
+      <div class="avatar" id="avatar">🎓</div>
+      <h1 id="name">طالبنا</h1>
+      <div class="sub" id="username"></div>
+      <div class="rank" id="rank" style="display:none"></div>
+    </div>
+
+    <div class="grid">
+      <div class="stat"><div class="icon">⭐</div>
+        <div class="num" id="points">0</div><div class="lbl">نقطة</div></div>
+      <div class="stat"><div class="icon">🔥</div>
+        <div class="num" id="streak">0</div><div class="lbl">يوم ستريك</div></div>
+      <div class="stat"><div class="icon">📝</div>
+        <div class="num" id="exams">0</div><div class="lbl">امتحان محلول</div></div>
+      <div class="stat"><div class="icon">📈</div>
+        <div class="num" id="avg">—</div><div class="lbl">المستوى العام</div></div>
+    </div>
+
+    <section id="subjects-box">
+      <h2>📚 تقدمك في المواد</h2>
+      <div id="subjects"></div>
+    </section>
+
+    <section id="badges-box" style="display:none">
+      <h2>🏅 شاراتك</h2>
+      <div class="badges" id="badges"></div>
+    </section>
+
+    <section id="certs-box">
+      <h2>🎖️ شهاداتك</h2>
+      <div id="certs"></div>
+    </section>
+
+    <div class="foot">بوت مواد أولى ثانوي 🤖 كمّل مذاكرة وارجع شوف تقدمك</div>
+  </main>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+const THEMES = {
+  blue:   ["#2563eb", "#38bdf8"],
+  orange: ["#ea580c", "#f59e0b"],
+  purple: ["#7c3aed", "#c084fc"],
+  green:  ["#16a34a", "#4ade80"],
+  gold:   ["#d97706", "#facc15"],
+  red:    ["#dc2626", "#fb7185"],
+};
+const $ = id => document.getElementById(id);
+const fmt = n => Number(n || 0).toLocaleString("ar-EG");
+
+function showError(msg) {
+  $("loading").style.display = "none";
+  $("err").style.display = "block";
+  $("err").textContent = msg;
+}
+
+function render(p) {
+  const colors = THEMES[p.theme] || THEMES.blue;
+  document.documentElement.style.setProperty("--accent", colors[0]);
+  document.documentElement.style.setProperty("--accent2", colors[1]);
+
+  const name = p.name || "طالبنا";
+  $("name").textContent = name;
+  $("avatar").textContent = name.trim().charAt(0) || "🎓";
+  $("username").textContent = p.username ? "@" + p.username : "بوت مواد أولى ثانوي";
+  if (p.rank) {
+    $("rank").style.display = "inline-block";
+    $("rank").textContent = "🥇 ترتيبك " + fmt(p.rank) +
+      (p.total_students ? " من " + fmt(p.total_students) + " طالب" : "");
+  }
+  $("points").textContent = fmt(p.points);
+  $("streak").textContent = fmt(p.streak && p.streak.current);
+  $("exams").textContent = fmt(p.exams_count);
+  $("avg").textContent = (p.avg_percent === null || p.avg_percent === undefined)
+    ? "—" : fmt(p.avg_percent) + "٪";
+
+  const subjects = $("subjects");
+  if (!p.subjects || !p.subjects.length) {
+    subjects.innerHTML = "";
+    const div = document.createElement("div");
+    div.className = "empty";
+    div.textContent = "لسه ما حلتش امتحانات 📝 حل أول امتحان من البوت وهتلاقي تقدمك هنا.";
+    subjects.appendChild(div);
+  } else {
+    p.subjects.forEach(s => {
+      const wrap = document.createElement("div"); wrap.className = "subject";
+      const row = document.createElement("div"); row.className = "srow";
+      const label = document.createElement("span");
+      label.textContent = s.name + " (" + fmt(s.exams) + " امتحان)";
+      const pct = document.createElement("span"); pct.className = "pct";
+      pct.textContent = fmt(s.percent) + "٪";
+      row.append(label, pct);
+      const bar = document.createElement("div"); bar.className = "bar";
+      const fill = document.createElement("div"); fill.className = "fill";
+      bar.appendChild(fill);
+      wrap.append(row, bar);
+      subjects.appendChild(wrap);
+      requestAnimationFrame(() =>
+        setTimeout(() => fill.style.width = Math.min(100, s.percent) + "%", 60));
+    });
+  }
+
+  const badges = (p.streak && p.streak.badges) || [];
+  if (badges.length) {
+    $("badges-box").style.display = "block";
+    badges.forEach(b => {
+      const span = document.createElement("span");
+      span.className = "badge"; span.textContent = "🏅 " + b;
+      $("badges").appendChild(span);
+    });
+  }
+
+  const certs = $("certs");
+  if (!p.certificates || !p.certificates.length) {
+    const div = document.createElement("div");
+    div.className = "empty";
+    div.textContent = "لسه ما عندكش شهادة 🎖️ هات ٨٠٪ أو أكتر في امتحان وخد أول شهادة.";
+    certs.appendChild(div);
+  } else {
+    p.certificates.forEach(c => {
+      const row = document.createElement("div"); row.className = "cert";
+      const medal = document.createElement("div");
+      medal.className = "medal"; medal.textContent = "🎖️";
+      const info = document.createElement("div"); info.className = "info";
+      const subj = document.createElement("div");
+      subj.className = "subj"; subj.textContent = c.subject;
+      const meta = document.createElement("div"); meta.className = "meta";
+      meta.textContent = (c.date ? c.date + " • " : "") + "رمز " + c.code;
+      info.append(subj, meta);
+      const score = document.createElement("div"); score.className = "score";
+      score.textContent = fmt(c.percent) + "٪";
+      row.append(medal, info, score);
+      certs.appendChild(row);
+    });
+  }
+
+  $("loading").style.display = "none";
+  $("page").style.display = "flex";
+}
+
+async function load() {
+  const params = new URLSearchParams(location.search);
+  try {
+    const res = await fetch("/api/progress", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        d: params.get("d") || "",
+        s: params.get("s") || "",
+        initData: tg ? tg.initData : "",
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.error || "حصلت مشكلة، افتح الصفحة من البوت تاني.");
+      return;
+    }
+    render(data);
+  } catch (e) {
+    showError("مفيش اتصال دلوقتي، جرّب تاني كمان شوية.");
+  }
+}
+load();
+</script>
+</body>
+</html>
