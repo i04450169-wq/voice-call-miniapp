@@ -3,6 +3,10 @@
 Serves mini_app/index.html and the voice endpoint the page talks to:
 
   GET  /            -> the Mini App page
+  GET  /progress    -> the student progress page (mini_app/progress.html)
+  POST /api/progress -> JSON {d, s, initData}: the bot-signed progress
+                       payload (see progress_page.py), verified against
+                       the signature and the initData user, returned as-is
   GET  /health      -> {"ok": true}
   POST /api/voice   -> multipart: audio file + scenario + subject +
                        history (JSON) + initData (Telegram WebApp data)
@@ -47,6 +51,7 @@ from voice_call import (
     gemini_understand,
     synthesize_speech,
 )
+from progress_page import verify_payload as verify_progress_payload
 
 log = logging.getLogger("miniapp-server")
 # httpx logs full request URLs at INFO; never let it write request lines
@@ -58,6 +63,7 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_VOICE_BYTES + 1024 * 1024
 
 INDEX = Path(__file__).parent / "mini_app" / "index.html"
+PROGRESS_PAGE = Path(__file__).parent / "mini_app" / "progress.html"
 
 # Tiny in-memory rate limits: per Telegram user (or IP), per minute and
 # per day. The daily counter is also the server-side exchange counter:
@@ -168,7 +174,7 @@ def validate_init_data(init_data, bot_token):
     return user
 
 
-def _auth_user(init_data):
+def _auth_user(init_data, what="المكالمة"):
     """(user_dict, error_response). Anonymous only in explicit local dev."""
     if os.getenv("MINIAPP_ALLOW_ANON", "").strip() == "1":
         return {}, None
@@ -177,7 +183,7 @@ def _auth_user(init_data):
         return None, (jsonify({"error": "الخادم مش مضبوط: BOT_TOKEN ناقص"}), 503)
     user = validate_init_data(init_data, bot_token)
     if user is None:
-        return None, (jsonify({"error": "افتح المكالمة من جوه البوت في تيليجرام"}), 401)
+        return None, (jsonify({"error": f"افتح {what} من جوه البوت في تيليجرام"}), 401)
     return user, None
 
 
@@ -224,6 +230,35 @@ def index():
 @app.route("/health")
 def health():
     return jsonify({"ok": True})
+
+
+@app.route("/progress")
+def progress():
+    return send_file(PROGRESS_PAGE)
+
+
+@app.route("/api/progress", methods=["POST"])
+def api_progress():
+    """بيانات تقدم الطالب الموقّعة من البوت، بعد تحقق مزدوج.
+
+    التوقيع يثبت إن البيانات جاية من البوت ومحدش عدّلها، وinitData
+    يثبت مين اللي فاتح الصفحة، ولازم الاتنين يكونوا لنفس الطالب.
+    """
+    payload = request.get_json(silent=True) or {}
+    user, error = _auth_user(payload.get("initData", ""), what="صفحتك")
+    if error:
+        return error
+    if not _rate_ok("progress:" + str(user.get("id") or request.remote_addr)):
+        return jsonify({"error": "استنى لحظة وجرّب تاني"}), 429
+    data = verify_progress_payload(payload.get("d", ""), payload.get("s", ""))
+    if data is None:
+        return jsonify({
+            "error": "الرابط ده انتهى أو مش سليم، افتح «📊 صفحتي» من البوت تاني",
+        }), 403
+    # Anonymous local dev has no initData user to match against.
+    if user.get("id") and int(user["id"]) != data["uid"]:
+        return jsonify({"error": "دي صفحة طالب تاني، افتح صفحتك من البوت"}), 403
+    return jsonify(data)
 
 
 @app.route("/api/voice", methods=["POST"])
