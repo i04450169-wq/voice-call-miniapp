@@ -85,7 +85,7 @@ ALLOWED_AUDIO_MIME = {
 # the prompt), so the subject field cannot be used for prompt injection.
 ALLOWED_SUBJECTS = {
     "رياضيات", "عربي", "إنجليزي", "علوم متكاملة",
-    "تاريخ", "جغرافيا", "فلسفة ومنطق", "محادثة حرة",
+    "تاريخ", "فلسفة ومنطق", "محادثة حرة",
 }
 # Global cap on simultaneous Gemini/TTS work; excess requests get 429
 # instead of piling up threads and burning quota in parallel.
